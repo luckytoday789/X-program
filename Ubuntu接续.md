@@ -2,15 +2,22 @@
 
 本机目标是 Ubuntu 24.04、Python 3.11、Isaac Sim 5.0.0。先验证能否加载泳池。学长的完整避障实验使用 Ubuntu 22.04、Isaac Sim Full 5.0.0、ROS 2 Humble。此次用 NVIDIA pip 包，目录和部分依赖会与 Full 版有差异。16 GB 内存、8 GB 显存运行大场景有风险，保留远程环境。
 
+## 一键部署与日常维护
+
+在 Ubuntu 普通用户终端进入仓库。已有可用环境执行 `python3 highbay/manage.py deploy`。新机先确认第 1、2 节的授权交付包、磁盘与 GPU 条件，执行 `python3 highbay/manage.py deploy --bootstrap`。命令会在缺失时调用同步或安装步骤、生成增强版并配置快捷方式。首次安装依赖网络，NVIDIA 许可仍由用户确认。
+
+关窗后运行 `python3 highbay/manage.py doctor` 检查部署，使用 `python3 highbay/manage.py rollback` 回退。快照不含工作副本。详见 [版本管理](highbay/README.md) 及 [知识库](highbay/knowledge.md)。后面的第 3、4 节保留原生启动排查步骤，本机日常请使用 PXR 入口。
+
 ## 已部署机器的日常入口（PXR）
 
-已配置本地启动器的 Ubuntu 桌面双击「Isaac Sim · OceanSim」，或运行 `~/xpro/pool.sh manual`。本机默认 RTX 初始化曾崩溃，日常优先用这个 PXR 入口。该启动器仅在本地工作区，单独克隆仓库不会生成它。
+已配置本地启动器的 Ubuntu 桌面双击「Isaac Sim · OceanSim」，或运行 `~/xpro/pool.sh manual`。本机默认 RTX 初始化曾崩溃，日常优先用这个 PXR 入口。启动器源码在 highbay 目录，克隆后用上述部署命令安装。
 
 1. 看到启动提示后等待窗口最大化。同一时间只开一个项目窗口。关闭面板后可从 OceanSim → Examples → Sensor Example 重新打开。
 2. 在 Sensor Example 顶部点 Work copy 选择工作副本 `~/xpro/pools/work/Platform.final.usd`，或点 Original 选择交付原版。其他版本通过 World Controls → Path to USD 旁的文件夹选择。首次定位工作目录，下次预填上次手动加载成功的路径，仍需点 LOAD。
 3. 保持 Manual control、EGO obstacles 为 Off，默认只启用 Barometer。点 LOAD，看到 ready to RUN 后点 RUN，换池先点 STOP。LOAD 会先检查泳池入口、依赖路径及水域数据，若预检失败，当前场景保留。File → Open 仅打开资产。
    - 面板顶部可随时切换 Smooth（540p）、Daily（720p，初始默认）和 Detail（1080p）。界面更新目标依次为 30、30、20 FPS。选择会保留到下次启动。
    - 选 Highbay+ 后点击 LOAD 可预览增强版水面、池壁和灯光。入口在 `~/xpro/pools/highbay-plus/Platform.final.usd`。该版本直接引用交付包，不跟随 Work copy 的编辑。使用本机启动器时，点 RUN 播放动态水纹，STOP 定格。加载 Highbay+ 后可点 Water ripples 恢复静态，重新启动默认开启。仅改变会话层水面材质纹理坐标，水域和碰撞沿用原版。需要复现原始相机画面时，点 STOP → Original → LOAD。
+   - Highbay+ 加载后可切换 Light 和 Haze，浑浊预览仅在水下视角可见。Flow (physics) 默认静水，会实际改变受力。要做稳流实验先 STOP，保持手动控制、关闭 EGO，再选世界 X 轴正向或反向的 0.10 m/s 水流。用 Still 恢复静水。
 4. 不带参数的 `~/xpro/pool.sh` 仍自动加载原版，`~/xpro/pool.sh work` 自动加载工作副本，`~/xpro/pool.sh edit` 只编辑工作副本。不要把运行场景覆盖到泳池入口。
 
 ## 1　由 Ubuntu 上的 Codex 接续
@@ -56,7 +63,7 @@ python3 ~/X-program/xpro.py start
 
 首次启动请自行阅读并决定是否接受 NVIDIA 许可，等待着色器缓存完成。新建空场景，按 Play 再 Stop，确认无崩溃后关闭。若失败，先排查终端的显卡、Vulkan、内存或依赖报错。
 
-## 4　加载泳池
+## 4　原生入口加载泳池（仅限默认渲染器可用的环境）
 
 ```bash
 python3 ~/X-program/xpro.py pool

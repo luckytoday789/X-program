@@ -25,7 +25,7 @@ LAST = HISTORY / "installed.json"
 LAUNCH = ("pool.sh", "pool_pxr.py")
 OVERLAY = ("Platform.final.usd", "Highbay.usdc", "ripples.png", "liner.png")
 MANAGED = LAUNCH + tuple("pools/highbay-plus/" + f for f in OVERLAY)
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 
 def require(condition, message):
@@ -219,7 +219,7 @@ def deploy(args):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action",choices=["deploy","doctor","history","rollback","verify"])
+    parser.add_argument("action",choices=["deploy","doctor","history","rollback","verify","smoke"])
     parser.add_argument("snapshot",nargs="?")
     parser.add_argument("--rebuild",action="store_true",help="重新生成并校验增强版")
     parser.add_argument("--bootstrap",action="store_true",help="缺少交付包或环境时调用 xpro.py")
@@ -227,6 +227,16 @@ def main():
     require(sys.platform=="linux" and os.getuid()!=0, "请以 Ubuntu 普通用户运行")
     BASE.mkdir(exist_ok=True)
     HISTORY.mkdir(mode=0o700,exist_ok=True)
+    if args.action=="smoke":
+        prerequisites()
+        out = Path(tempfile.mkdtemp(prefix="highbay-check-", dir=BASE))
+        print("测试结果仅保留在本机", out, flush=True)
+        env = dict(os.environ, XPRO_CAPTURE_DIR=str(out), XPRO_CHECK_ENV="1", PYTHONOPTIMIZE="")
+        with (out/"kit.log").open("w") as log:
+            subprocess.run([BASE/"pool.sh","plus"],env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
+        require((out/"passed.txt").exists(), "测试未通过，请检查 kit.log 并确认没有其他实例")
+        print((out/"passed.txt").read_text())
+        return
     if args.action=="history":
         for path in sorted(HISTORY.glob("*/manifest.json"),reverse=True):
             print(path.parent.name)

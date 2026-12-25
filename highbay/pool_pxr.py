@@ -12,7 +12,7 @@ import omni.appwindow
 import omni.ui as ui
 import json
 import math
-from pxr import Usd, UsdGeom, UsdUtils, Gf, Vt
+from pxr import Usd, UsdGeom, UsdUtils, Gf, Vt, Sdf, UsdLux, UsdShade
 
 app = omni.kit.app.get_app()
 ext = Path(os.environ["XPRO_TEST_POOL"])
@@ -188,8 +188,227 @@ class WaterRipples:
             self.attr.Set(Vt.Vec2fArray.FromNumpy(self.uv))
 
 
+class PoolEnvironment:
+    """Optional Highbay+ session effects. Visual settings never write to the dynamics."""
+    FOG = "/World/HighbayHaze"
+
+    def __init__(self, preview):
+        self.preview = preview
+        self.root = self.subscription = self.layer = self.dynamics = None
+        self.widgets = []
+        self.flow, self.haze, self.aqua = 0., 0, False
+        self.eye = None
+        self.overrides = []
+        self.created = []
+
+    def draw(self):
+        with ui.HStack(height=23, spacing=4) as self.optics:
+            self.light_btn = ui.Button("", clicked_fn=self.light,
+                tooltip="Visual only. Toggle cool lighting in this session.")
+            self.haze_btn = ui.Button("", clicked_fn=self.fog,
+                tooltip="Viewport approximation below the waterline: Off / Low / High.")
+        with ui.HStack(height=23, spacing=4) as self.currents:
+            ui.Label("Flow (physics)", width=105)
+            self.widgets = [
+                ui.Button(label, tooltip="STOP first. Steady world X current in m/s. Changes forces.",
+                          clicked_fn=lambda v=v: self.current(v))
+                for label, v in (("Still", 0.), ("+0.10 X", .1), ("-0.10 X", -.1))]
+        self.refresh()
+
+    def refresh(self):
+        if not self.widgets:
+            return
+        self.optics.visible = self.currents.visible = self.root is not None
+        self.light_btn.text = "Light   " + ("Aqua" if self.aqua else "Base")
+        self.haze_btn.text = "Haze   " + ("Off", "Low", "High")[self.haze]
+        for btn, v, name in zip(self.widgets, (0., .1, -.1), ("Still", "+0.10 X", "-0.10 X")):
+            btn.text = ("* " if self.flow == v else "") + name
+
+    def attach(self, stage):
+        self.root = stage.GetRootLayer().identifier
+        self.subscription = app.get_update_event_stream().create_subscription_to_pop(
+            self.update, name="Highbay+ underwater preview")
+        self.refresh()
+
+    def detach(self):
+        self.subscription = None
+        self.restore_flow()
+        stage = omni.usd.get_context().get_stage()
+        if stage and self.root == stage.GetRootLayer().identifier:
+            self.clear_layer(stage)
+        self.created.clear()
+        self.overrides.clear()
+        self.layer = self.root = self.eye = None
+        self.haze, self.aqua = 0, False
+        self.refresh()
+
+    def restore_flow(self):
+        if self.dynamics is not None:
+            self.dynamics.parameters = self.saved_parameters
+        self.dynamics, self.flow = None, 0.
+
+    def current(self, speed):
+        panel = self.preview.panel
+        if (not self.root or self.preview.busy or panel._timeline.is_playing()
+                or speed not in (0., .1, -.1)):
+            return self.preview.message("Press STOP before changing flow.", True)
+        model = getattr(panel._scenario, "_hydrodynamics", None)
+        if (panel._ctrl_mode != "Manual control" or panel._ego_benchmark is not None
+                or model is None or model.environment is not None):
+            return self.preview.message("Flow requires Manual control and EGO Off.", True)
+        self.restore_flow()
+        if speed:
+            if any(model.parameters.get("current_world_m_s", ())):
+                return self.preview.message("Existing current profile preserved.", True)
+            # Copy on write. Never change the shared config or the controller's dict.
+            self.saved_parameters = model.parameters
+            model.parameters = dict(model.parameters, current_world_m_s=[speed, 0., 0.])
+            self.dynamics, self.flow = model, speed
+        self.refresh()
+        self.preview.message(f"Physical flow X = {self.flow:+.2f} m/s. RUN to test.")
+
+    def light(self):
+        self.aqua = not self.aqua
+        self.rebuild()
+
+    def fog(self):
+        self.haze = (self.haze + 1) % 3
+        self.rebuild()
+
+    def clear_layer(self, stage):
+        # Editing the session sublayer stack invalidates live PhysX tensors.
+        # Limit changes to our own preview prims and reversible color opinions.
+        if self.layer:
+            with Usd.EditContext(stage, self.layer):
+                for path in self.created:
+                    stage.RemovePrim(path)
+                for attr, prior in self.overrides:
+                    if attr:
+                        if prior is None:
+                            attr.Clear()
+                        else:
+                            attr.Set(prior)
+        self.created.clear()
+        self.overrides.clear()
+        self.layer = self.eye = None
+
+    def rebuild(self):
+        stage = omni.usd.get_context().get_stage()
+        if not stage or stage.GetRootLayer().identifier != self.root:
+            return self.detach()
+        self.clear_layer(stage)
+        self.refresh()
+        if not (self.haze or self.aqua):
+            return
+        try:
+            self.layer = stage.GetSessionLayer()
+            with Usd.EditContext(stage, self.layer):
+                if self.aqua:
+                    for container in ("Lights", "PreviewFill"):
+                        group = stage.GetPrimAtPath("/World/scene/" + container)
+                        if not group:
+                            continue
+                        for lamp in group.GetChildren():
+                            attr = lamp.GetAttribute("inputs:color")
+                            if attr and attr.Get() is not None:
+                                spec = self.layer.GetAttributeAtPath(attr.GetPath())
+                                self.overrides.append((attr, spec.default if spec else None))
+                                attr.Set(Gf.Vec3f(.44,.83,1.0))
+                    key = "/World/HighbayKey"
+                    if stage.GetPrimAtPath(key):
+                        raise ValueError("Reserved preview light path occupied")
+                    self.created.append(key)
+                    lamp = UsdLux.DistantLight.Define(stage, key)
+                    lamp.AddRotateXYZOp().Set(Gf.Vec3f(18, 32, 45))
+                    lamp.CreateIntensityAttr(.38)
+                    lamp.CreateColorAttr(Gf.Vec3f(.34,.86,1.0))
+                    lamp.CreateSpecularAttr(.12)
+                if self.haze:
+                    self.build_fog(stage)
+                    self.move_fog(stage)
+        except Exception:
+            traceback.print_exc()
+            self.clear_layer(stage)
+            self.aqua, self.haze = False, 0
+            self.refresh()
+            self.preview.message("Optics unavailable. Base view restored.", True)
+
+    def build_fog(self, stage):
+        # Thin non-colliding shells provide distance-dependent contrast loss in Storm.
+        # No camera filtering, fluid solver or vehicle geometry is modified.
+        water = self.preview.panel._water_volume
+        z0, z1 = water["bottom_z"], water["surface_z"]
+        if stage.GetPrimAtPath(self.FOG):
+            raise ValueError("Occupied preview path")
+        self.created.append(self.FOG)
+        group = UsdGeom.Xform.Define(stage, self.FOG)
+        self.origin = group.AddTranslateOp()
+        self.visibility = group.CreateVisibilityAttr()
+        shell = UsdGeom.Mesh.Define(stage, self.FOG + "/Layers")
+        points, faces = [], []
+        segments, layers, spacing = 64, 48, .25
+        for j in range(layers):
+            radius = (j + .5) * spacing
+            start = len(points)
+            for i in range(segments):
+                phi = math.tau * i / segments
+                x, y = radius * math.cos(phi), radius * math.sin(phi)
+                points.extend([(x,y,z0), (x,y,z1)])
+                a, b = start+2*i, start+2*((i+1)%segments)
+                faces.extend([a, a+1, b+1, b])
+        shell.CreatePointsAttr(points)
+        shell.CreateFaceVertexCountsAttr([4] * (segments * layers))
+        shell.CreateFaceVertexIndicesAttr(faces)
+        shell.CreateSubdivisionSchemeAttr("none")
+        shell.CreateDoubleSidedAttr(True)
+        mat = UsdShade.Material.Define(stage, self.FOG + "/WaterColor")
+        shader = UsdShade.Shader.Define(stage, self.FOG + "/WaterColor/Surface")
+        shader.CreateIdAttr("UsdPreviewSurface")
+        T = Sdf.ValueTypeNames
+        shader.CreateInput("diffuseColor", T.Color3f).Set(Gf.Vec3f(0))
+        shader.CreateInput("emissiveColor", T.Color3f).Set(Gf.Vec3f(.00024,.00175,.0022) * self.haze)
+        shader.CreateInput("roughness", T.Float).Set(1.)
+        extinction = (.0, .075, .20)[self.haze]
+        shader.CreateInput("opacity", T.Float).Set(1-math.exp(-extinction*spacing))
+        mat.CreateSurfaceOutput().ConnectToSource(shader.CreateOutput("surface", T.Token))
+        UsdShade.MaterialBindingAPI.Apply(shell.GetPrim()).Bind(mat)
+
+    def move_fog(self, stage):
+        from omni.kit.viewport.utility import get_active_viewport
+        view = get_active_viewport()
+        camera = stage.GetPrimAtPath(view.camera_path) if view else None
+        pos = UsdGeom.XformCache().GetLocalToWorldTransform(camera).ExtractTranslation() if camera else None
+        if pos is not None and pos == self.eye:
+            return
+        self.eye = pos
+        panel = self.preview.panel
+        inside = (pos is not None and panel._water_volume and pos[2] >= panel._water_volume["bottom_z"]
+                  and panel._scenario._is_inside_water(pos))
+        with Usd.EditContext(stage, self.layer):
+            self.visibility.Set("inherited" if inside else "invisible")
+            if inside:
+                self.origin.Set(Gf.Vec3d(pos[0],pos[1],0))
+
+    def update(self, event):
+        stage = omni.usd.get_context().get_stage()
+        if not stage or stage.GetRootLayer().identifier != self.root:
+            return self.detach()
+        panel = self.preview.panel
+        if self.dynamics and self.dynamics is not getattr(panel._scenario, "_hydrodynamics", None):
+            self.restore_flow()
+            self.refresh()
+        if self.haze:
+            try:
+                self.move_fog(stage)
+            except Exception:
+                traceback.print_exc()
+                self.haze = 0
+                self.rebuild()
+
+
 class Preview:
     def __init__(self):
+        self.environment = PoolEnvironment(self)
         self.ripples = WaterRipples()
         self.loaded_root = None
         self.last = None
@@ -279,6 +498,7 @@ class Preview:
                         ui.Button("Highbay+", tooltip="PXR water and lighting preview. Select, then LOAD.", clicked_fn=lambda: self.select(plus_scene))
                     ui.Button("Original", tooltip=str(original_scene), clicked_fn=lambda: self.select(original_scene))
                 self.ripples.draw()
+                self.environment.draw()
                 self.status = ui.Label("", height=32, word_wrap=True)
             self.apply_quality(self.quality, save=False)
             build_original()
@@ -289,7 +509,7 @@ class Preview:
             if manual and self.last:
                 self.select(self.last)
             else:
-                self.message("Choose Work copy, Original or a file, then press LOAD.")
+                self.message("Select a pool, then press LOAD.")
             btn = panel._load_btn
             load_original = btn._on_clicked_fn_wrapper
 
@@ -301,6 +521,7 @@ class Preview:
                 stage = omni.usd.get_context().get_stage()
                 if not stage or not stage.GetRootLayer().anonymous:
                     raise RuntimeError("Start from a new, unsaved simulation stage.")
+                self.environment.detach()
                 self.ripples.detach()
                 if self.loaded_root == stage.GetRootLayer().identifier:
                     for layer in (stage.GetSessionLayer(), stage.GetRootLayer()):
@@ -340,6 +561,7 @@ class Preview:
                     preview_lighting(stage)
                     if path == plus_scene:
                         self.ripples.attach(stage, panel._timeline)
+                        self.environment.attach(stage)
                     if manual:
                         self.last = path
                         self.save()
@@ -422,7 +644,9 @@ async def load():
     await frames(15)
     panel._clear_selection()
     print("Highbay LOAD OK, Barometer only, PXR viewport", panel._robot_spawn, flush=True)
-    if test_output:
+    if test_output and os.environ.get("XPRO_CHECK_ENV") == "1" and pool == plus_scene:
+        await check_environment(preview, panel, view, ctx)
+    elif test_output:
         await capture(panel, view)
         if os.environ.get("XPRO_TEST_RUN") == "1":
             btn = panel._scenario_state_btn
@@ -432,6 +656,61 @@ async def load():
             btn.trigger_click_if_b_state()
             await frames(6)
             print("STOP CHECK", panel._timeline.is_playing(), btn.get_current_text(), flush=True)
+
+
+async def check_environment(preview, panel, view, ctx):
+    """Opt-in local regression for the standard asset in a fresh Kit process."""
+    import numpy as np
+    from omni.kit.viewport.utility import capture_viewport_to_file
+    out=Path(test_output)
+    env=preview.environment
+    stage=ctx.get_stage()
+    model=panel._scenario._hydrodynamics
+    orig=model.parameters
+    print("TEST loaded",env.root,env.flow,env.haze,env.aqua,flush=True)
+    assert env.root and env.flow==0 and not env.haze and not env.aqua and env.layer is None
+    for i,name in enumerate(("base","aqua","low","high","reset")):
+        if i==1:env.light()
+        if i>=2:env.fog()
+        if i==4:env.light()
+        await frames(12)
+        print("TEST VIEW",name,env.aqua,env.haze,env.eye,env.visibility.Get() if env.haze else "-",flush=True)
+        job=capture_viewport_to_file(view,str(out/(name+".png")))
+        await frames(9)
+        assert model.parameters is orig
+    assert not env.layer
+    async def run_flow(speed,n):
+        env.current(speed)
+        assert env.flow==speed
+        btn=panel._scenario_state_btn
+        btn.trigger_click_if_a_state()
+        await frames(12)
+        env.current(.1 if not speed else 0.)
+        assert env.flow==speed and panel._timeline.is_playing()
+        start=panel._spawn_rigid_prim.get_world_pose()[0].copy()
+        await frames(n)
+        stop=panel._spawn_rigid_prim.get_world_pose()[0].copy()
+        actual=model.diagnostics["current_world_m_s"]
+        print("TEST FLOW",speed,actual.tolist(),(stop-start).tolist(),model.diagnostics["drag"][:3].tolist(),flush=True)
+        btn.trigger_click_if_b_state()
+        await frames(6)
+        assert np.allclose(actual,[speed,0,0])
+        assert abs(stop[0]-start[0])<1e-5 if speed==0 else (stop[0]-start[0])*speed>0
+    for speed in (0.,.1,-.1,0.):
+        await run_flow(speed,24)
+    assert model.parameters is orig
+    env.current(.1)
+    env.light()
+    env.fog()
+    await frames(4)
+    preview.select(original_scene)
+    panel._load_btn._on_clicked_fn_wrapper()
+    await preview.busy
+    await frames(10)
+    assert env.root is None and env.flow==0 and not env.layer and not env.optics.visible
+    assert not stage.GetPrimAtPath(env.FOG) and model.parameters is orig
+    print("TEST RELOAD",panel._scenario._hydrodynamics.parameters["current_world_m_s"],flush=True)
+    (out/"passed.txt").write_text("PASS: light, haze, current, still, original")
 
 
 async def capture(panel, view):

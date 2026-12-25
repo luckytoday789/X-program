@@ -5,9 +5,10 @@ base="$HOME/xpro"
 export XPRO_TEST_POOL="$base/Highbay_Live_EGO_MPC_2026-11-25/OceanSim-Highbay"
 export XPRO_MODE=load
 usage() {
-  printf '%s\n' '用法：~/xpro/pool.sh [manual | original | work | edit | choose | 泳池目录或入口文件路径]' \
+  printf '%s\n' '用法：~/xpro/pool.sh [manual | original | plus | work | edit | choose | 泳池目录或入口文件路径]' \
   '  manual           启动空白 Isaac Sim，打开 OceanSim 面板，手动选择并 LOAD' \
   '  original（默认） 使用交付包泳池，自动加载 BlueROV' \
+  '  plus             使用 Highbay+ 预览增强版，初始静水' \
   '  work             使用 ~/xpro/pools/work 运行 OceanSim' \
   '  edit             直接编辑工作副本的 Platform.final.usd，不加载 ROV' \
   '  choose           选择其他符合 Highbay 结构的入口文件'
@@ -17,6 +18,7 @@ case "${1:-original}" in
   -h|--help) usage; exit 0 ;;
   manual) export XPRO_MODE=manual ;;
   original) scene="$XPRO_TEST_POOL/data/Platform_new/Platform.final.usd" ;;
+  plus) scene="$base/pools/highbay-plus/Platform.final.usd" ;;
   work|edit) scene="$base/pools/work/Platform.final.usd"
     if [[ $1 == edit ]]; then export XPRO_MODE=edit; fi ;;
   choose)

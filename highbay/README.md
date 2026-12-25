@@ -34,3 +34,12 @@ python3 highbay/manage.py doctor
 - `pool_pxr.py` 在 Kit 内启用扩展、校验入口和依赖、封装手动加载、处理视口画质和增强版水纹。旧版适配使用扩展内部接口，升级扩展前先验证。
 - `build_plus.py` 根据匹配的交付版生成独立叠加层。请通过管理脚本调用。增强版不跟随 work 修改。
 - `verify_plus.py` 为离线几何检查，不能替代 PhysX 接触、传感器或水动力验收。
+
+## 1.1.0 环境实验
+
+使用 `~/xpro/pool.sh plus`，或从桌面手动选 Highbay+ 并点 LOAD。仅在 Highbay+ 加载后显示环境控制。默认基础光照、无浑浊、静水，水纹随 RUN 播放。
+
+- **Light** 在 Base 与 Aqua 之间切换，改变灯色与补光。**Haze** 在 Off、Low、High 之间循环。点 LOCATE ROV 回到水下视角。浑浊度只在当前视口相机处于水域内显示，使用透明显示层近似远处对比度损失，可能降低帧率。不要把画面当作实测浑浊度、标定过的光学模型或相机传感器输出。
+- **Flow (physics)** 影响真实仿真受力。Manual control、EGO Off、STOP 后选择 Still、+0.10 X 或 -0.10 X，再点 RUN。单位 m/s，参照世界 X 轴。当前选项带星号。每次 LOAD 恢复基准设置。切回静水后原有速度不会因水流设置而瞬间消失，重新 RUN 会应用出生位置。
+- **回归测试** 关闭仿真窗口，在图形会话执行 `python3 highbay/manage.py smoke`。会自动启动、切换光照和浑浊度、检查正反水流的位移方向及静水恢复、加载 Original 后退出。测试截图、通过标志和日志只存在仓库外。自动断言不能替代观察截图及性能测量。
+- **科研笔记** 阅读 [知识库](knowledge.md)，按 [实验模板](template.md) 记录，运行 `python3 highbay/notebook.py` 在本机生成可检索的离线网页。加入自己的笔记时在仓库外保存，避免上传实验原始数据。
