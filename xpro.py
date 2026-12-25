@@ -100,6 +100,7 @@ def install():
         "--index-url", "https://download.pytorch.org/whl/cu128")
     run(py, "-m", "pip", "install", "isaacsim[all,extscache]==5.0.0.0",
         "--extra-index-url", "https://pypi.nvidia.com")
+    run(py, "-m", "pip", "install", "wheel==0.45.1")
     run(py, "-m", "pip", "check")
     run(py, "-c", "from importlib.metadata import version; print('Isaac Sim',version('isaacsim'))")
 
